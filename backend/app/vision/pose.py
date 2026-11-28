@@ -7,11 +7,12 @@ it is reported as such and downstream measurements are left empty (None).
 
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -28,33 +29,15 @@ MODEL_URL = (
 )
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
 
-# Landmarks relevant to freestyle analysis (MediaPipe BlazePose indices).
-KEY_LANDMARKS: dict[str, int] = {
-    "nose": 0,
-    "left_ear": 7,
-    "right_ear": 8,
-    "left_shoulder": 11,
-    "right_shoulder": 12,
-    "left_elbow": 13,
-    "right_elbow": 14,
-    "left_wrist": 15,
-    "right_wrist": 16,
-    "left_hip": 23,
-    "right_hip": 24,
-}
-
-# Angles computed only when all three landmarks are reliable: (a, vertex, c).
-ANGLES: dict[str, tuple[str, str, str]] = {
-    "left_elbow": ("left_shoulder", "left_elbow", "left_wrist"),
-    "right_elbow": ("right_shoulder", "right_elbow", "right_wrist"),
-}
+# All 33 BlazePose landmarks by name, e.g. "left_knee" -> 25.
+LANDMARKS: dict[str, int] = {lm.name.lower(): lm.value for lm in vision.PoseLandmark}
 
 POSE_CONNECTIONS: list[tuple[int, int]] = [
     (c.start, c.end) for c in vision.PoseLandmarksConnections.POSE_LANDMARKS
 ]
 
 
-def ensure_model(variant: str = "heavy", model_dir: Path = DEFAULT_MODEL_DIR) -> Path:
+def ensure_model(variant: str = "full", model_dir: Path = DEFAULT_MODEL_DIR) -> Path:
     """Return path to the .task model, downloading it on first use."""
     if variant not in ("lite", "full", "heavy"):
         raise ValueError("model variant must be lite, full or heavy")
@@ -101,11 +84,9 @@ class Thresholds:
     min_detection_confidence: float = 0.5
     min_presence_confidence: float = 0.5
     min_tracking_confidence: float = 0.5
-    # Per-landmark gates applied by SwimIQ.
+    # Per-landmark gates applied by us.
     min_visibility: float = 0.5
     min_landmark_presence: float = 0.5
-    # A frame is "reliable" if at least this fraction of KEY_LANDMARKS pass.
-    min_key_fraction: float = 0.6
 
 
 @dataclass
@@ -125,29 +106,44 @@ class FrameResult:
     timestamp_ms: int
     pose_detected: bool
     landmarks: list[LandmarkObs]  # all 33 when detected, else empty
-    world: Optional[list[tuple[float, float, float]]]  # model-estimated metres
-    reliable_key_fraction: float
-    frame_reliable: bool
-    angles_2d_projected: dict[str, Optional[float]]
-    angles_3d_model_estimate: dict[str, Optional[float]]
-    # angle name -> reason it was rejected by a plausibility check (see plausibility.py)
-    rejections: dict[str, str] = field(default_factory=dict)
 
-    def key(self, name: str) -> Optional[LandmarkObs]:
-        if not self.pose_detected:
+    def get(self, name: str) -> Optional[LandmarkObs]:
+        return self.landmarks[LANDMARKS[name]] if self.pose_detected else None
+
+    def point(self, name: str) -> Optional[tuple[float, float]]:
+        """Pixel position of a landmark, or None if missing / below threshold."""
+        lm = self.get(name)
+        return (lm.x_px, lm.y_px) if lm is not None and lm.reliable else None
+
+    def visibility(self, name: str) -> float:
+        lm = self.get(name)
+        if lm is None or lm.visibility is None:
+            return 0.0
+        return lm.visibility
+
+    def distance(self, a: str, b: str) -> Optional[float]:
+        pa, pb = self.point(a), self.point(b)
+        if pa is None or pb is None:
             return None
-        return self.landmarks[KEY_LANDMARKS[name]]
+        return math.hypot(pa[0] - pb[0], pa[1] - pb[1])
+
+    def angle(self, a: str, vertex: str, c: str) -> Optional[float]:
+        """2D projected angle (degrees) in original-video pixels; None unless all 3 reliable."""
+        pa, pv, pc = self.point(a), self.point(vertex), self.point(c)
+        if pa is None or pv is None or pc is None:
+            return None
+        return angle_at_vertex(pa, pv, pc)
 
 
 def _score(v) -> Optional[float]:
     return None if v is None else float(v)
 
 
-def _passes(lm_vis: Optional[float], lm_pres: Optional[float], th: Thresholds) -> bool:
+def _passes(vis: Optional[float], pres: Optional[float], th: Thresholds) -> bool:
     # A missing score is treated as failing: we don't assume reliability.
-    if lm_vis is None or lm_vis < th.min_visibility:
+    if vis is None or vis < th.min_visibility:
         return False
-    if lm_pres is not None and lm_pres < th.min_landmark_presence:
+    if pres is not None and pres < th.min_landmark_presence:
         return False
     return True
 
@@ -187,35 +183,11 @@ class PoseEstimator:
 
 def build_frame_result(res, prepared: PreparedFrame, frame_index: int, timestamp_ms: int,
                        th: Thresholds) -> FrameResult:
-    empty = {k: None for k in ANGLES}
     if not res.pose_landmarks:
-        return FrameResult(frame_index, timestamp_ms, False, [], None, 0.0, False, dict(empty), dict(empty))
-
+        return FrameResult(frame_index, timestamp_ms, False, [])
     lms: list[LandmarkObs] = []
     for i, lm in enumerate(res.pose_landmarks[0]):
         x, y = prepared.processed_norm_to_original_px(lm.x, lm.y)
         vis, pres = _score(lm.visibility), _score(lm.presence)
         lms.append(LandmarkObs(i, x, y, float(lm.z), vis, pres, _passes(vis, pres, th)))
-
-    world = None
-    if res.pose_world_landmarks:
-        world = [(w.x, w.y, w.z) for w in res.pose_world_landmarks[0]]
-
-    n_ok = sum(lms[i].reliable for i in KEY_LANDMARKS.values())
-    frac = n_ok / len(KEY_LANDMARKS)
-
-    a2d: dict[str, Optional[float]] = {}
-    a3d: dict[str, Optional[float]] = {}
-    for name, (a, v, c) in ANGLES.items():
-        ia, iv, ic = KEY_LANDMARKS[a], KEY_LANDMARKS[v], KEY_LANDMARKS[c]
-        if all(lms[i].reliable for i in (ia, iv, ic)):
-            # Original-video pixel space: aspect ratio and any preprocessing undone.
-            a2d[name] = angle_at_vertex(
-                (lms[ia].x_px, lms[ia].y_px), (lms[iv].x_px, lms[iv].y_px), (lms[ic].x_px, lms[ic].y_px)
-            )
-            a3d[name] = angle_at_vertex(world[ia], world[iv], world[ic]) if world else None
-        else:
-            a2d[name] = None
-            a3d[name] = None
-
-    return FrameResult(frame_index, timestamp_ms, True, lms, world, frac, frac >= th.min_key_fraction, a2d, a3d)
+    return FrameResult(frame_index, timestamp_ms, True, lms)

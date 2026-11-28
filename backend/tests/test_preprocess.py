@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from swimiq.vision.preprocess import PreprocessConfig, apply_affine, prepare_frame
+from app.vision.preprocess import PreprocessConfig, apply_affine, prepare_frame
 
 
 def marker_frame(w=640, h=360, pt=(500, 100)):

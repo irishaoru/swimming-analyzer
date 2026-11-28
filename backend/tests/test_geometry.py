@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from swimiq.vision.geometry import angle_at_vertex, projected_angle_from_normalized
+from app.vision.geometry import angle_at_vertex, projected_angle_from_normalized
 
 
 def test_right_angle():

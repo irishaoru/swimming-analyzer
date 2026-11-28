@@ -1,14 +1,78 @@
-# SwimIQ — AI-Powered Swimming Technique Analyzer
+# Form Analyzer (working title)
 
-15-113 Project 3. Upload freestyle video → pose tracking, quantitative measurements,
-and timestamped coaching feedback (computer vision + deterministic math + Gemini).
+<!-- STUDENT-WRITTEN SECTIONS: the assignment requires you to write these yourself. -->
 
-**Status: Phase 1 — computer-vision feasibility experiment.** No frontend yet.
+## What it does
 
-## Phase 1: does MediaPipe track swimmers?
+_TODO (write yourself): one paragraph on the app and who it's for._
 
-A standalone script runs MediaPipe Pose Landmarker on a local MP4 and reports how
-much of the footage can be tracked reliably.
+## How to use it
+
+_TODO (write yourself)._
+
+## Features I'm proudest of
+
+_TODO (write yourself)._
+
+## How secrets are handled
+
+_TODO (write yourself). Facts to cover: the Gemini key lives in `.env` (gitignored), with
+`.env.example` as the template; the key is only used on the backend, never sent to the phone._
+
+## Project history
+
+This started as **SwimIQ**, a swimming technique analyzer. A feasibility experiment
+(commit "Phase 1: CV feasibility (swimming)") showed MediaPipe tracks swimmers poorly:
+it collapses arms during body roll, can't see the hand under the elbow from overhead, and
+mistakes the recovering arm for a whole person in above-water side views. The project
+pivoted to gym exercises, where people are upright, on land and fully visible.
+
+---
+
+## AI-generated technical documentation
+
+> The sections below were written by Claude (Anthropic) as reference documentation.
+
+### Architecture
+
+```
+phone app (Expo)  --upload video + exercise-->  FastAPI backend
+                                                  1. MediaPipe Pose Landmarker (per frame)
+                                                  2. exercise algorithm: joint angles, rep detection, rule-based flags
+                                                  3. annotated H.264 video
+                                                  4. Gemini turns the measurements into coaching feedback
+                  <--JSON results + video URL--
+```
+
+Supported exercises and the camera view each one needs:
+
+| Exercise | View | Measured per rep |
+|---|---|---|
+| Squat | side | bottom knee angle, depth (hip vs knee height), torso lean, descent/ascent time |
+| Lunge | side | front/back knee angle, which leg is in front, torso lean, tempo |
+| Shoulder press | front | lockout angle per arm, bottom elbow angle, left/right wrist height difference |
+
+Keep the joints being measured visible throughout each rep. For squats and lunges,
+keep your whole body in frame and move any gear that blocks the camera's view of
+your feet or ankles. For shoulder presses, leave enough room above your head to
+keep both wrists visible at full extension.
+
+Thresholds for each rule are in the `THRESHOLDS` table at the top of
+`backend/app/exercises/<exercise>.py`.
+
+### Measurement honesty
+
+- All angles are **2D projected** angles in the original video's pixels (aspect-ratio
+  corrected), not true 3D joint angles, so the camera view matters.
+- Landmarks below the visibility threshold are never used, and nothing is interpolated.
+- A **collapsed-limb check** rejects frames where a thigh, shin or arm segment looks much
+  shorter than its typical length in the clip. This catches confident-but-wrong poses.
+- Rep detection uses hysteresis (separate start and end thresholds), needs the lifter to start from
+  rest, and discards a rep if tracking drops out for more than 0.5 s.
+- **Gemini sees only the measurements and flags**, and is told not to invent anything. It
+  refers to reps by number, and the server maps rep numbers to timestamps from its own rep
+  detection, so feedback can't point at moments that don't exist. Without an API key, or
+  if the call fails, the app falls back to rule-based feedback.
 
 ### Setup
 
@@ -16,80 +80,35 @@ much of the footage can be tracked reliably.
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements-dev.txt
+cp .env.example .env        # then put your Gemini API key in .env
 ```
 
-The pose model (~30 MB, `heavy` by default) downloads automatically on first run
-into `backend/models/` (gitignored).
+The MediaPipe model (~10 MB) downloads into `backend/models/` on first run.
 
-### Run
+### Run the API
 
 ```bash
-# 1. Find the preprocessing that tracks best on YOUR footage (samples every 10th frame)
-python backend/scripts/pose_feasibility.py sweep my_swim.mp4 --out out/sweep
-
-# 2. Full analysis with the chosen settings
-python backend/scripts/pose_feasibility.py analyze my_swim.mp4 --out out/run1 \
-    --rotate 90 --long-side 1280 --clahe
-
-# Optional: restrict to the swimmer's lane (x,y,w,h in original pixels), first 10 s only
-python backend/scripts/pose_feasibility.py analyze my_swim.mp4 --crop 0,300,1920,500 --max-seconds 10
+cd backend
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Outputs in `--out`:
+`--host 0.0.0.0` lets a phone on the same Wi-Fi reach it at `http://<your-laptop-ip>:8000`.
 
-| File | Contents |
+| Endpoint | Purpose |
 |---|---|
-| `annotated.mp4` | Skeleton overlay. Green = landmark passes thresholds, red/grey = below threshold. Elbow angles drawn only when shoulder, elbow, and wrist all pass. |
-| `measurements.csv` / `.json` | Per frame: timestamp, pixel coordinates, visibility, presence, and reliability for nose, ears, shoulders, elbows, wrists, hips, plus elbow angles |
-| `summary.json` | Settings, % frames with a pose, % reliable frames, % per landmark, elbow-angle ranges |
+| `GET /api/exercises` | List of exercises with filming instructions |
+| `POST /api/analyze` | Form fields `exercise` and `video`; returns metrics, reps, flags, feedback and `annotated_video_url` |
+| `GET /api/jobs/{id}` | A previous result |
+| `GET /api/jobs/{id}/video` | The annotated H.264 video |
 
-Note: `annotated.mp4` uses the `mp4v` codec. It plays in VLC and QuickTime but may not play in browsers. The web app will re-encode to H.264 in a later phase.
+Uploads are capped at 200 MB and analyzed for up to 60 s. The original upload is deleted
+after processing.
 
-### Thresholds (all configurable)
+### Analyze a video without the app
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--det-conf`, `--presence-conf`, `--track-conf` | 0.5 | MediaPipe's own pose-level gates |
-| `--min-visibility` | 0.5 | A landmark's visibility score must reach this |
-| `--min-landmark-presence` | 0.5 | A landmark's presence score must reach this |
-| `--min-key-fraction` | 0.6 | A frame counts as **reliable** if at least this fraction of the 11 key landmarks pass |
-| `--min-segment-ratio` | 0.4 | Reject an elbow angle if the upper arm or forearm looks shorter than this fraction of its typical length in the clip (`0` turns this off) |
-
-### Plausibility check (collapsed arms)
-
-MediaPipe can be confident but wrong. When a swimmer rolls onto their side, it often
-squashes the arm onto the torso and reports a confident, meaningless elbow angle.
-After tracking the whole clip, the script works out the swimmer's typical upper-arm and
-forearm length, measured relative to torso length so that moving nearer to or farther from the camera
-doesn't matter. It then rejects elbow angles where a segment is much shorter than that.
-Rejected arms are drawn **orange** in `annotated.mp4`, and the reason is saved in
-`*_angle_rejected_reason` / `angle_rejections`. Landmarks themselves are never changed.
-
-A short segment can also be real foreshortening, for example an overhead camera looking down a forearm that
-points at the pool floor during the catch. Rejecting those frames is still correct,
-because a 2D angle from a nearly zero-length projected segment is not meaningful.
-
-Limitation: this check only catches *shortened* arms. It cannot tell whether a
-full-length arm has its wrist on the wrong side of the elbow. With one camera, a folded arm
-during a high-elbow recovery and a mislabelled wrist can look identical.
-
-### Measurement honesty
-
-- **2D projected angle** (`*_angle_2d_projected_deg`): the angle in the image plane,
-  computed in the original video's pixel coordinates. Normalized coordinates are
-  scaled by width and height first, so a 16:9 frame does not distort the angle.
-  It depends on camera angle: an arm bent toward the camera can look straight.
-- **3D model estimate** (`*_angle_3d_model_estimate_deg`): computed from MediaPipe's
-  3D "world" landmarks, whose depth is the model's guess. This is experimental and is
-  **not** an anatomical joint angle.
-- Nothing is interpolated or smoothed. If a landmark is below threshold, its angle
-  is left empty.
-
-### Preprocessing
-
-The steps run in this order: crop → rotate → resize → CLAHE contrast. The crop, rotation, and resize are combined into one transform. Its inverse maps every landmark back to the original video's pixels, so the overlay and measurements always use the original frame (see `backend/swimiq/vision/preprocess.py`, tested in `backend/tests/test_preprocess.py`).
-
-Rotating can help because MediaPipe's detector was mostly trained on upright people, while swimmers are horizontal. Upscaling helps when the swimmer is small in the frame. CLAHE (contrast-limited adaptive histogram equalization) can help with low-contrast or hazy underwater footage. Use `sweep` to measure which settings help your footage rather than assuming.
+```bash
+python backend/scripts/analyze_video.py squat "path/to/video.mov" --out out/squat1 --feedback
+```
 
 ### Tests
 
@@ -97,11 +116,6 @@ Rotating can help because MediaPipe's detector was mostly trained on upright peo
 cd backend && pytest -q
 ```
 
-### Known challenges to evaluate with real footage
-
-Splashing and bubbles, surface reflections, the far arm hidden behind the body in side views,
-limbs crossing the waterline (above-water and underwater views break up), and motion blur.
-
-## Configuration
-
-Copy `.env.example` to `.env` (gitignored). `GEMINI_API_KEY` is only needed from Phase 2.
+They cover the angle math, coordinate transforms, rep detection, the collapsed-limb check, the squat
+rules, the Gemini integration (with a fake client) and the API endpoints. GitHub Actions runs them
+on every push.

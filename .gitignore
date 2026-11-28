@@ -21,3 +21,4 @@ backend/out/
 node_modules/
 dist/
 .DS_Store
+backend/data/
