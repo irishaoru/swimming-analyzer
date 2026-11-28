@@ -21,18 +21,21 @@ def test_counts_reps_and_measures_depth():
         assert rep.metrics["bottom_knee_angle_deg"] == pytest.approx(85, abs=3)
         assert rep.metrics["depth_ratio"] >= 0  # hip at/below knee
         assert rep.metrics["torso_lean_deg"] == pytest.approx(20, abs=1)
-        assert "above_parallel" not in codes(rep)
+        assert not rep.flags
 
 
-def test_flags_shallow_rep_only():
+def test_measures_depth_variation_without_form_warnings():
     res = SQUAT.analyze(squat_set(bottoms=(85, 125, 85)), PlausibilityConfig())
-    assert ["above_parallel" in codes(r) for r in res.reps] == [False, True, False]
-    assert any(f.code == "inconsistent_depth" for f in res.set_flags)
+    assert len(res.reps) == 3
+    assert res.reps[1].metrics["depth_ratio"] < 0
+    assert all(not rep.flags for rep in res.reps)
+    assert not res.set_flags
 
 
-def test_flags_forward_lean():
+def test_measures_forward_lean_without_form_warning():
     res = SQUAT.analyze(squat_set(bottoms=(85,), lean_deg=60), PlausibilityConfig())
-    assert "excessive_forward_lean" in codes(res.reps[0])
+    assert res.reps[0].metrics["torso_lean_deg"] == pytest.approx(60, abs=1)
+    assert not res.reps[0].flags
 
 
 def test_no_pose_gives_no_reps_not_a_crash():

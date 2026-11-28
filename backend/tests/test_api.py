@@ -10,8 +10,8 @@ def test_exercises_listed():
     assert ids == {"squat", "lunge", "shoulder_press"}
 
 
-def test_unknown_exercise_rejected():
-    r = client.post("/api/analyze", data={"exercise": "deadlift"},
+def test_blank_exercise_rejected():
+    r = client.post("/api/analyze", data={"exercise": " "},
                     files={"video": ("a.mp4", b"x", "video/mp4")})
     assert r.status_code == 422
 
@@ -30,13 +30,13 @@ def test_analyze_happy_path(tmp_path, monkeypatch):
                 "set_flags": [], "tracking": {}, "notes": []}
     monkeypatch.setattr(main, "analyze_video", fake_analyze)
     monkeypatch.setattr(main, "generate_feedback", lambda res: {"source": "rules", "summary": "s"})
-    r = client.post("/api/analyze", data={"exercise": "squat"},
+    r = client.post("/api/analyze", data={"exercise": "Romanian deadlift"},
                     files={"video": ("clip.mov", b"fake", "video/quicktime")})
     assert r.status_code == 200
     body = r.json()
     assert body["feedback"]["source"] == "rules"
     assert client.get(body["annotated_video_url"]).content == b"video"
-    assert client.get(f"/api/jobs/{body['job_id']}").json()["exercise"] == "squat"
+    assert client.get(f"/api/jobs/{body['job_id']}").json()["exercise"] == "Romanian deadlift"
     assert not any(tmp_path.glob("*/input.*"))  # original upload deleted
 
 

@@ -20,10 +20,11 @@ from fastapi.responses import FileResponse
 from .analysis import analyze_video
 from .exercises import EXERCISES
 from .feedback import generate_feedback
+from .planning import MAX_EXERCISE_NAME
 from .vision.video import VideoError
 
 ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(ROOT / ".env")  # GEMINI_API_KEY etc.; .env is gitignored
+load_dotenv(ROOT / ".env")  # OPENAI_API_KEY etc.; .env is gitignored
 
 JOBS_DIR = Path(__file__).resolve().parents[1] / "data" / "jobs"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -46,8 +47,9 @@ def list_exercises() -> list[dict]:
 @app.post("/api/analyze")
 def analyze(exercise: str = Form(...), video: UploadFile = File(...)) -> dict:
     # Plain `def`: FastAPI runs it in a worker thread, so slow CV work doesn't block the server.
-    if exercise not in EXERCISES:
-        raise HTTPException(422, f"Unknown exercise '{exercise}'. Choose one of: {', '.join(EXERCISES)}")
+    exercise = exercise.strip()
+    if not 1 <= len(exercise) <= MAX_EXERCISE_NAME:
+        raise HTTPException(422, "Enter an exercise name of 1–100 characters.")
     if video.content_type and not (video.content_type.startswith("video/")
                                    or video.content_type == "application/octet-stream"):
         raise HTTPException(415, "Please upload a video file (MP4 or MOV).")

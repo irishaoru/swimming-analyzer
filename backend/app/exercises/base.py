@@ -46,7 +46,7 @@ class ExerciseResult:
     camera_view: str
     side_used: Optional[str]
     reps: list[RepReport]
-    set_flags: list[Flag]  # flags about the whole set (e.g. inconsistent depth)
+    set_flags: list[Flag]  # notices about the whole set
     series: dict[str, list[list[float]]]  # chart data: name -> [[t_ms, value], ...]
     tracking: dict
     notes: list[str]
@@ -66,7 +66,8 @@ class Exercise(ABC):
     instructions: str
 
     @abstractmethod
-    def analyze(self, frames: list[FrameResult], plaus: PlausibilityConfig) -> ExerciseResult: ...
+    def analyze(self, frames: list[FrameResult], plaus: PlausibilityConfig, *,
+                planned_reps: Optional[list[Rep]] = None) -> ExerciseResult: ...
 
     def info(self) -> dict:
         return {"id": self.id, "name": self.name, "camera_view": self.camera_view,
@@ -168,7 +169,3 @@ def build_overlay(frames: Sequence[FrameResult],
     for i, f in enumerate(frames):
         out.append({label: (samples[i].angle, f.point(vertex)) for label, (samples, vertex) in joints.items()})
     return out
-
-
-def fmt(v: Optional[float], digits: int = 0) -> str:
-    return "n/a" if v is None else f"{v:.{digits}f}"

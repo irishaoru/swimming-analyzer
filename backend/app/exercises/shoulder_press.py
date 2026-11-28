@@ -1,8 +1,8 @@
 """Standing or seated overhead/shoulder press from a FRONT view.
 
 Measured per rep:
-* lockout: largest elbow angle reached on each side (aim ~170+ deg)
-* bottom: smallest elbow angle before the rep (did the weight come down to the shoulders?)
+* lockout: largest elbow angle reached on each side
+* bottom: smallest elbow angle before the rep
 * left/right symmetry: wrist height difference at the top, relative to shoulder width
 
 Not measurable from the front: lower-back arching and bar path front-to-back.
@@ -15,17 +15,13 @@ from typing import Optional
 
 from ..vision.plausibility import PlausibilityConfig
 from ..vision.pose import FrameResult
-from .base import (Exercise, build_overlay, ExerciseResult, Flag, RepReport, find_reps, fmt, joint_series,
+from .base import (Exercise, build_overlay, ExerciseResult, RepReport, find_reps, joint_series,
                    median_around, to_series, tracking_stats)
-from .reps import RepConfig
+from .reps import Rep, RepConfig
 
 THRESHOLDS = {
     "rep_start_elbow_deg": 130,  # arms extend past this -> rep started
     "rep_end_elbow_deg": 115,  # arms come back below this -> rep finished
-    "min_lockout_deg": 160,
-    "max_bottom_deg": 105,  # elbows never bending past this -> partial range
-    "max_wrist_height_diff": 0.15,  # fraction of shoulder width
-    "max_lockout_diff_deg": 15,
 }
 
 
@@ -37,7 +33,8 @@ class ShoulderPress(Exercise):
                     "elbows, and wrists visible throughout each rep, including at full overhead extension. "
                     "Keep the phone still.")
 
-    def analyze(self, frames: list[FrameResult], plaus: PlausibilityConfig) -> ExerciseResult:
+    def analyze(self, frames: list[FrameResult], plaus: PlausibilityConfig, *,
+                planned_reps: Optional[list[Rep]] = None) -> ExerciseResult:
         elbows, plaus_rep = {}, {}
         for s in ("left", "right"):
             elbows[s], plaus_rep[s] = joint_series(frames, f"{s}_shoulder", f"{s}_elbow", f"{s}_wrist", plaus,
@@ -47,8 +44,9 @@ class ShoulderPress(Exercise):
         for left, right in zip(elbows["left"], elbows["right"]):
             vals = [x.angle for x in (left, right) if x.angle is not None]
             drive.append(statistics.mean(vals) if vals else None)
-        smooth, reps = find_reps(frames, drive, RepConfig(
+        smooth, default_reps = find_reps(frames, drive, RepConfig(
             "above", THRESHOLDS["rep_start_elbow_deg"], THRESHOLDS["rep_end_elbow_deg"]))
+        reps = default_reps if planned_reps is None else planned_reps
 
         def side_max(s: str, a: int, b: int) -> Optional[float]:
             vals = [x.angle for x in elbows[s][a:b + 1] if x.angle is not None]
@@ -75,7 +73,7 @@ class ShoulderPress(Exercise):
                 "press_ms": r.peak_ms - r.start_ms,
                 "lower_ms": r.end_ms - r.peak_ms,
             }
-            reports.append(RepReport(n, r.start_ms, r.peak_ms, r.end_ms, metrics, rep_flags(metrics)))
+            reports.append(RepReport(n, r.start_ms, r.peak_ms, r.end_ms, metrics))
             prev_end = r.end_idx
 
         times = [f.timestamp_ms for f in frames]
@@ -92,29 +90,3 @@ class ShoulderPress(Exercise):
             overlay=build_overlay(frames, {"L elbow": (elbows["left"], "left_elbow"),
                                            "R elbow": (elbows["right"], "right_elbow")}),
         )
-
-
-def rep_flags(m: dict) -> list[Flag]:
-    flags = []
-    for s in ("left", "right"):
-        v = m[f"lockout_{s}_deg"]
-        if v is not None and v < THRESHOLDS["min_lockout_deg"]:
-            flags.append(Flag(f"incomplete_lockout_{s}", "warning",
-                              f"{s.title()} arm reached {fmt(v)} deg at the top; finish with arms fully extended.",
-                              v, THRESHOLDS["min_lockout_deg"]))
-    b = m["bottom_elbow_deg"]
-    if b is not None and b > THRESHOLDS["max_bottom_deg"]:
-        flags.append(Flag("partial_range", "warning",
-                          f"Elbows only bent to {fmt(b)} deg before pressing; lower the weight to shoulder level.",
-                          b, THRESHOLDS["max_bottom_deg"]))
-    wd = m["wrist_height_diff_ratio"]
-    if wd is not None and wd > THRESHOLDS["max_wrist_height_diff"]:
-        flags.append(Flag("uneven_press", "warning",
-                          f"One hand was higher than the other at the top ({wd:.2f} x shoulder width).",
-                          wd, THRESHOLDS["max_wrist_height_diff"]))
-    ll, lr = m["lockout_left_deg"], m["lockout_right_deg"]
-    if ll is not None and lr is not None and abs(ll - lr) > THRESHOLDS["max_lockout_diff_deg"]:
-        flags.append(Flag("uneven_lockout", "info",
-                          f"Arms locked out unevenly (left {fmt(ll)} deg, right {fmt(lr)} deg).",
-                          round(abs(ll - lr), 1), THRESHOLDS["max_lockout_diff_deg"]))
-    return flags

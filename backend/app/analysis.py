@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from .exercises import get_exercise
+from .exercises import EXERCISES
 from .exercises.base import ExerciseResult
+from .exercises.planned import analyze_plan
+from .planning import ANGLE_LANDMARKS, ExercisePlan, MAX_EXERCISE_NAME, request_plan
 from .vision.plausibility import PlausibilityConfig
 from .vision.pose import FrameResult, PoseEstimator, Thresholds, ensure_model
 from .vision.preprocess import PreprocessConfig, prepare_frame
@@ -21,9 +23,14 @@ def analyze_video(video_path: Path, exercise_id: str, out_dir: Path, *, model: s
                   plaus: PlausibilityConfig = PlausibilityConfig(),
                   preprocess: PreprocessConfig = PreprocessConfig(),
                   annotate: bool = True) -> dict:
-    exercise = get_exercise(exercise_id)  # raises ValueError for unknown ids
+    exercise_name = exercise_id.strip()
+    if not 1 <= len(exercise_name) <= MAX_EXERCISE_NAME:
+        raise ValueError("Enter an exercise name of 1–100 characters.")
+    canonical_id = "_".join(exercise_name.casefold().split())
+    exercise = EXERCISES.get(canonical_id)
     info = video_info(video_path)
     stride = max(1, round(info["fps"] / target_fps))
+    plan = request_plan(exercise_name)
 
     # Pass 1: pose estimation (VIDEO mode uses temporal tracking between frames).
     frames: list[FrameResult] = []
@@ -33,23 +40,39 @@ def analyze_video(video_path: Path, exercise_id: str, out_dir: Path, *, model: s
     if not frames:
         raise VideoError("No frames could be read from the video.")
 
-    # Exercise-specific metrics, rep detection and rule-based flags.
-    result = exercise.analyze(frames, plaus)
+    # Exercise-specific metrics, rep detection and tracking notices.
+    if plan:
+        result = analyze_plan(frames, plaus, canonical_id if exercise else exercise_name, plan, exercise)
+        plan_info = {"source": "openai", **plan.model_dump()}
+    elif exercise:
+        result = exercise.analyze(frames, plaus)
+        plan_info = {"source": "built_in"}
+    else:
+        fallback = ExercisePlan(joints=list(ANGLE_LANDMARKS), camera_view="side", rep_rule=None)
+        result = analyze_plan(frames, plaus, exercise_name, fallback, None)
+        result.camera_view = "unknown"
+        plan_info = {"source": "measurements_only", "joints": fallback.joints, "rep_rule": None}
+    can_count = bool(plan.rep_rule) if plan else exercise is not None
+    summary = summarize(result)
+    if not can_count:
+        summary.update(rep_count=None, clean_reps=None)
+        result.notes.append("Rep counting is unavailable for this exercise plan.")
 
     out: dict = {
         "video": {**info, "analyzed_seconds": round(frames[-1].timestamp_ms / 1000, 2),
                   "processed_fps": round(info["fps"] / stride, 2)},
         **result.to_dict(),
-        "summary": summarize(result),
+        "summary": summary,
+        "exercise_plan": plan_info,
     }
     if annotate:
         out_dir.mkdir(parents=True, exist_ok=True)
         render(video_path, frames, result, out_dir / "annotated.mp4", info["fps"] / stride, stride, max_seconds,
-               exercise.name)
+               exercise.name if exercise else exercise_name, can_count=can_count)
     return out
 
 
-UNASSESSED_REP_FLAGS = {"depth_unavailable", "ascent_tracking_incomplete"}
+UNASSESSED_REP_FLAGS = {"depth_unavailable", "ascent_tracking_incomplete", "peak_tracking_incomplete"}
 
 
 def summarize(r: ExerciseResult) -> dict:
@@ -63,19 +86,19 @@ def summarize(r: ExerciseResult) -> dict:
 
 
 def render(video_path: Path, frames: list[FrameResult], result: ExerciseResult, out_path: Path,
-           fps: float, stride: int, max_seconds: Optional[float], title: str) -> Path:
+           fps: float, stride: int, max_seconds: Optional[float], title: str, *, can_count: bool = True) -> Path:
     first = next(iter_frames(video_path, 1, max_seconds))[2]
     h, w = first.shape[:2]
     writer = VideoWriter(out_path, fps, (w, h))
     for i, (f, (idx, ts, img)) in enumerate(zip(frames, iter_frames(video_path, stride, max_seconds))):
         done = [rep for rep in result.reps if rep.end_ms <= ts]
         current = next((rep for rep in result.reps if rep.start_ms <= ts < rep.end_ms), None)
-        hud = [f"{title}   reps: {len(done)}"]
+        hud = [f"{title}   reps: {len(done)}" if can_count else title]
         shown = current or (done[-1] if done and ts - done[-1].end_ms < 1500 else None)
         if shown:
-            warnings = [fl.code.replace("_", " ") for fl in shown.flags
-                        if fl.severity == "warning" or fl.code in UNASSESSED_REP_FLAGS]
-            hud.append(f"rep {shown.index}: " + (", ".join(warnings) if warnings else "good"))
+            notices = [flag.code.replace("_", " ") for flag in shown.flags]
+            label = f"rep {shown.index}"
+            hud.append(f"{label}: {', '.join(notices)}" if notices else label)
         overlay = result.overlay[i] if i < len(result.overlay) else {}
         writer.write(draw_pose(img, f, {k: v[0] for k, v in overlay.items()},
                                {k: v[1] for k, v in overlay.items()}, hud))

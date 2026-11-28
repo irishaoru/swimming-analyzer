@@ -1,7 +1,7 @@
-"""Turn measured rep data into coaching feedback with Google Gemini.
+"""Turn measured rep data into coaching feedback with OpenAI.
 
 Design choices:
-* Gemini receives only our measurements and rule-based flags (not the video), and is
+* OpenAI receives only our measurements and analysis notices (not the video), and is
   told to use nothing else. The numbers come from the deterministic algorithm; the
   model's job is interpretation and coaching language.
 * It references reps by number; the server maps rep numbers to timestamps from our
@@ -16,15 +16,18 @@ import json
 import os
 from typing import Optional
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gpt-4.1-mini"
 
 SYSTEM_PROMPT = """You are an experienced strength coach reviewing one set of an exercise.
 You are given measurements computed by a computer-vision algorithm (2D joint angles from a
-single phone camera) and rule-based flags. Base every statement ONLY on this data.
+single phone camera) and analysis notices. Base every statement ONLY on this data.
 Rules:
 - Do not invent measurements, reps, or problems that are not in the data.
+- If the rep count is unavailable, do not infer a count or comment on individual reps.
 - Refer to reps by their number. Quote the relevant measured values.
 - Respect the listed limitations (e.g. what can't be seen from this camera angle).
+- Respect missing measurements and tracking notices. Assess squat ascent only when both the
+  bottom and ascent were tracked reliably.
 - If tracking quality is low or no reps were detected, say so plainly and suggest how to
   re-film (camera angle, distance, full body in frame) instead of guessing about form.
 - Give one short, actionable cue and one corrective drill per issue.
@@ -33,6 +36,7 @@ Rules:
 
 RESPONSE_SCHEMA = {
     "type": "object",
+    "additionalProperties": False,
     "properties": {
         "summary": {"type": "string"},
         "strengths": {"type": "array", "items": {"type": "string"}},
@@ -40,6 +44,7 @@ RESPONSE_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "title": {"type": "string"},
                     "severity": {"type": "string", "enum": ["low", "medium", "high"]},
@@ -58,11 +63,15 @@ RESPONSE_SCHEMA = {
 
 
 def build_prompt_data(analysis: dict) -> dict:
-    """The subset of the analysis Gemini sees (no per-frame series)."""
+    """The subset of the analysis OpenAI sees (no per-frame series)."""
     return {
         "exercise": analysis["exercise"],
         "camera_view": analysis["camera_view"],
         "rep_count": analysis["summary"]["rep_count"],
+        "joint_ranges_deg": {
+            name: [min(a for _, a in samples), max(a for _, a in samples)]
+            for name, samples in analysis.get("series", {}).items() if samples
+        },
         "reps": [{"rep": r["index"], "metrics": r["metrics"],
                   "flags": [{k: f[k] for k in ("code", "message", "value", "threshold")} for f in r["flags"]]}
                  for r in analysis["reps"]],
@@ -82,7 +91,7 @@ def attach_timestamps(feedback: dict, analysis: dict) -> dict:
 
 
 def rule_based_feedback(analysis: dict) -> dict:
-    """Fallback without AI: group warning flags into issues."""
+    """Fallback without AI: group analysis notices into issues."""
     issues: dict[str, dict] = {}
     for r in analysis["reps"]:
         for f in r["flags"]:
@@ -91,7 +100,8 @@ def rule_based_feedback(analysis: dict) -> dict:
                                                "explanation": f["message"], "reps": [], "cue": "", "drill": ""})
             it["reps"].append(r["index"])
     n = analysis["summary"]["rep_count"]
-    summary = (f"Detected {n} rep{'s' if n != 1 else ''}." if n else
+    summary = ("Rep counting is unavailable for this exercise plan." if n is None else
+               f"Detected {n} rep{'s' if n != 1 else ''}." if n else
                "No complete reps were detected. Check that your whole body is in frame and the camera angle "
                "matches the instructions.")
     return {"summary": summary, "strengths": [], "issues": list(issues.values()), "next_focus": ""}
@@ -99,30 +109,32 @@ def rule_based_feedback(analysis: dict) -> dict:
 
 def generate_feedback(analysis: dict, api_key: Optional[str] = None, model: Optional[str] = None,
                       client=None) -> dict:
-    """Returns {"source": "gemini"|"rules", ...feedback}. Never raises for API problems."""
-    api_key = api_key or os.environ.get("GEMINI_API_KEY")
-    model = model or os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)
+    """Returns {"source": "openai"|"rules", ...feedback}. Never raises for API problems."""
+    api_key = api_key or os.environ.get("OPENAI_API_KEY")
+    model = model or os.environ.get("OPENAI_MODEL", DEFAULT_MODEL)
     if client is None and not api_key:
         fb = rule_based_feedback(analysis)
-        return {"source": "rules", "note": "GEMINI_API_KEY not set; showing rule-based feedback.",
+        return {"source": "rules", "note": "OPENAI_API_KEY not set; showing rule-based feedback.",
                 **attach_timestamps(fb, analysis)}
     try:
-        from google import genai
-        from google.genai import types
+        if client is None:
+            from openai import OpenAI
 
-        client = client or genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
+            client = OpenAI(api_key=api_key)
+        resp = client.responses.create(
             model=model,
-            contents="Analyze this set and coach the lifter:\n" + json.dumps(build_prompt_data(analysis)),
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                response_json_schema=RESPONSE_SCHEMA,
-                temperature=0.4,
-            ),
+            instructions=SYSTEM_PROMPT,
+            input="Analyze this set and coach the lifter:\n" + json.dumps(build_prompt_data(analysis)),
+            text={"format": {
+                "type": "json_schema",
+                "name": "coaching_feedback",
+                "schema": RESPONSE_SCHEMA,
+                "strict": True,
+            }},
+            store=False,
         )
-        fb = json.loads(resp.text)
-        return {"source": "gemini", "model": model, **attach_timestamps(fb, analysis)}
+        fb = json.loads(resp.output_text)
+        return {"source": "openai", "model": model, **attach_timestamps(fb, analysis)}
     except Exception as e:  # network, quota, bad key, malformed JSON...
         fb = rule_based_feedback(analysis)
         return {"source": "rules", "note": f"AI feedback unavailable ({type(e).__name__}); showing rule-based feedback.",

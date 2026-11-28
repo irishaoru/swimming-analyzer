@@ -26,6 +26,7 @@ class RepConfig:
     end: float  # threshold that ends it (hysteresis: further toward rest than start)
     min_rep_ms: int = 400  # shorter excursions are treated as noise
     max_gap_ms: int = 500  # longer tracking dropouts invalidate the rep
+    required_peak: Optional[float] = None
 
 
 @dataclass
@@ -91,7 +92,8 @@ def detect_reps(times_ms: Sequence[int], values: Sequence[Optional[float]], cfg:
         if deeper(v, values[peak]):  # type: ignore[arg-type]
             peak = i
         if at_rest(v):
-            if times_ms[i] - times_ms[start] >= cfg.min_rep_ms:
+            reached_peak = cfg.required_peak is None or not deeper(cfg.required_peak, values[peak])
+            if reached_peak and times_ms[i] - times_ms[start] >= cfg.min_rep_ms:
                 reps.append(Rep(start, peak, i, times_ms[start], times_ms[peak], times_ms[i], values[peak]))  # type: ignore[arg-type]
             start = peak = None
     return reps

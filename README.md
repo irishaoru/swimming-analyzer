@@ -16,7 +16,7 @@ _TODO (write yourself)._
 
 ## How secrets are handled
 
-_TODO (write yourself). Facts to cover: the Gemini key lives in `.env` (gitignored), with
+_TODO (write yourself). Facts to cover: the OpenAI key lives in `.env` (gitignored), with
 `.env.example` as the template; the key is only used on the backend, never sent to the phone._
 
 ## Project history
@@ -37,14 +37,14 @@ pivoted to gym exercises, where people are upright, on land and fully visible.
 
 ```
 phone app (Expo)  --upload video + exercise-->  FastAPI backend
-                                                  1. MediaPipe Pose Landmarker (per frame)
-                                                  2. exercise algorithm: joint angles, rep detection, rule-based flags
-                                                  3. annotated H.264 video
-                                                  4. Gemini turns the measurements into coaching feedback
+                                                  1. OpenAI chooses joint angles and a rep rule
+                                                  2. MediaPipe tracks pose and the app applies the plan
+                                                  3. The app renders an annotated H.264 video
+                                                  4. OpenAI turns the measurements into coaching feedback
                   <--JSON results + video URL--
 ```
 
-Supported exercises and the camera view each one needs:
+Built-in exercises also report these exercise-specific measurements:
 
 | Exercise | View | Measured per rep |
 |---|---|---|
@@ -57,8 +57,11 @@ keep your whole body in frame and move any gear that blocks the camera's view of
 your feet or ankles. For shoulder presses, leave enough room above your head to
 keep both wrists visible at full extension.
 
-Thresholds for each rule are in the `THRESHOLDS` table at the top of
-`backend/app/exercises/<exercise>.py`.
+Enter an exercise name such as `Romanian deadlift` to try an OpenAI-generated plan.
+The response includes `exercise_plan` so you can see the selected joints and rep rule.
+Generated counts are estimates and should be checked against the video. If planning
+fails, the built-in exercises use their existing rules. Other exercises still get
+angle measurements, with `summary.rep_count` set to `null` when counting is unavailable.
 
 ### Measurement honesty
 
@@ -67,9 +70,10 @@ Thresholds for each rule are in the `THRESHOLDS` table at the top of
 - Landmarks below the visibility threshold are never used, and nothing is interpolated.
 - A **collapsed-limb check** rejects frames where a thigh, shin or arm segment looks much
   shorter than its typical length in the clip. This catches confident-but-wrong poses.
-- Rep detection uses hysteresis (separate start and end thresholds), needs the lifter to start from
-  rest, and discards a rep if tracking drops out for more than 0.5 s.
-- **Gemini sees only the measurements and flags**, and is told not to invent anything. It
+- Rep detection uses separate start and end thresholds. Start the clip with a short
+  pause in the exercise's starting position. Generated rules also require the angle to
+  reach a turning-point threshold. Tracking gaps can make measurements unavailable.
+- **OpenAI receives the exercise name for planning and measured data for coaching.** It
   refers to reps by number, and the server maps rep numbers to timestamps from its own rep
   detection, so feedback can't point at moments that don't exist. Without an API key, or
   if the call fails, the app falls back to rule-based feedback.
@@ -80,7 +84,7 @@ Thresholds for each rule are in the `THRESHOLDS` table at the top of
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements-dev.txt
-cp .env.example .env        # then put your Gemini API key in .env
+cp .env.example .env        # then put your OpenAI API key in .env
 ```
 
 The MediaPipe model (~10 MB) downloads into `backend/models/` on first run.
@@ -97,7 +101,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/exercises` | List of exercises with filming instructions |
-| `POST /api/analyze` | Form fields `exercise` and `video`; returns metrics, reps, flags, feedback and `annotated_video_url` |
+| `POST /api/analyze` | Form fields `exercise` (free text) and `video`. Returns the plan, measurements, reps, tracking notices, feedback and `annotated_video_url`. |
 | `GET /api/jobs/{id}` | A previous result |
 | `GET /api/jobs/{id}/video` | The annotated H.264 video |
 
@@ -117,5 +121,5 @@ cd backend && pytest -q
 ```
 
 They cover the angle math, coordinate transforms, rep detection, the collapsed-limb check, the squat
-rules, the Gemini integration (with a fake client) and the API endpoints. GitHub Actions runs them
+rules, the OpenAI integration (with a fake client) and the API endpoints. GitHub Actions runs them
 on every push.

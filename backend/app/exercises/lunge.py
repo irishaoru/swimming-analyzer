@@ -1,10 +1,10 @@
 """Lunge analysis from a SIDE view (forward, reverse or static lunges).
 
 Measured per rep:
-* front knee angle at the bottom (aim ~90 deg)
+* front knee angle at the bottom
 * back knee angle at the bottom, when the far leg is visible
 * which leg was in front (the one whose thigh is closer to horizontal)
-* torso lean from vertical at the bottom (lunges should stay fairly upright)
+* torso lean from vertical at the bottom
 * descent / ascent time
 """
 
@@ -15,17 +15,13 @@ from typing import Optional
 
 from ..vision.plausibility import PlausibilityConfig
 from ..vision.pose import FrameResult
-from .base import (Exercise, build_overlay, ExerciseResult, Flag, RepReport, choose_side, find_reps, fmt,
+from .base import (Exercise, build_overlay, ExerciseResult, RepReport, choose_side, find_reps,
                    joint_series, lean_from_vertical, median_around, median_at, to_series, tracking_stats)
-from .reps import RepConfig
+from .reps import Rep, RepConfig
 
 THRESHOLDS = {
     "rep_start_knee_deg": 140,
     "rep_end_knee_deg": 155,
-    "shallow_front_knee_deg": 110,  # front knee more open than this at bottom -> not deep enough
-    "closed_front_knee_deg": 70,  # much tighter than this -> knee shooting far forward
-    "max_torso_lean_deg": 25,
-    "back_knee_straight_deg": 130,  # back knee barely bending
 }
 
 
@@ -47,7 +43,8 @@ class Lunge(Exercise):
                     "both knees, ankles, and feet visible throughout each rep, including at the bottom. "
                     "Move any gear that blocks the camera's view of your feet. Keep the phone still.")
 
-    def analyze(self, frames: list[FrameResult], plaus: PlausibilityConfig) -> ExerciseResult:
+    def analyze(self, frames: list[FrameResult], plaus: PlausibilityConfig, *,
+                planned_reps: Optional[list[Rep]] = None) -> ExerciseResult:
         side = choose_side(frames, ["hip", "knee", "ankle"])
         knees = {}
         reports_plaus = {}
@@ -56,8 +53,9 @@ class Lunge(Exercise):
                                                       ("thigh", "shin"))
         # Both knees bend in a lunge; drive rep detection with the better-visible one.
         drive = [x.angle for x in knees[side]]
-        smooth, reps = find_reps(frames, drive, RepConfig(
+        smooth, default_reps = find_reps(frames, drive, RepConfig(
             "below", THRESHOLDS["rep_start_knee_deg"], THRESHOLDS["rep_end_knee_deg"]))
+        reps = default_reps if planned_reps is None else planned_reps
 
         reports = []
         for n, r in enumerate(reps, 1):
@@ -84,7 +82,7 @@ class Lunge(Exercise):
                 "descent_ms": r.peak_ms - r.start_ms,
                 "ascent_ms": r.end_ms - r.peak_ms,
             }
-            reports.append(RepReport(n, r.start_ms, r.peak_ms, r.end_ms, metrics, rep_flags(metrics)))
+            reports.append(RepReport(n, r.start_ms, r.peak_ms, r.end_ms, metrics))
 
         times = [f.timestamp_ms for f in frames]
         return ExerciseResult(
@@ -97,27 +95,3 @@ class Lunge(Exercise):
             overlay=build_overlay(frames, {"L knee": (knees["left"], "left_knee"),
                                            "R knee": (knees["right"], "right_knee")}),
         )
-
-
-def rep_flags(m: dict) -> list[Flag]:
-    flags = []
-    fk = m["front_knee_angle_deg"]
-    if fk is not None and fk > THRESHOLDS["shallow_front_knee_deg"]:
-        flags.append(Flag("shallow_lunge", "warning",
-                          f"Front knee only bent to {fmt(fk)} deg; aim for about 90.", fk,
-                          THRESHOLDS["shallow_front_knee_deg"]))
-    if fk is not None and fk < THRESHOLDS["closed_front_knee_deg"]:
-        flags.append(Flag("front_knee_too_closed", "warning",
-                          f"Front knee closed to {fmt(fk)} deg; the knee may be travelling far forward.",
-                          fk, THRESHOLDS["closed_front_knee_deg"]))
-    bk = m["back_knee_angle_deg"]
-    if bk is not None and bk > THRESHOLDS["back_knee_straight_deg"]:
-        flags.append(Flag("back_knee_not_bending", "info",
-                          f"Back knee stayed at {fmt(bk)} deg; let it drop toward the floor.", bk,
-                          THRESHOLDS["back_knee_straight_deg"]))
-    tl = m["torso_lean_deg"]
-    if tl is not None and tl > THRESHOLDS["max_torso_lean_deg"]:
-        flags.append(Flag("torso_leaning_forward", "warning",
-                          f"Torso leaned {fmt(tl)} deg forward at the bottom.", tl,
-                          THRESHOLDS["max_torso_lean_deg"]))
-    return flags
