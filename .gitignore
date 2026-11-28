@@ -1,0 +1,23 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# generated / large
+backend/models/*.task
+backend/models/*.part
+out/
+backend/out/
+*.mp4
+*.mov
+
+# node (later phases)
+node_modules/
+dist/
+.DS_Store
