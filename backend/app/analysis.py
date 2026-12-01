@@ -16,13 +16,14 @@ from .vision.video import VideoError, VideoWriter, draw_pose, iter_frames, video
 
 MAX_SECONDS = 60  # longer uploads are analyzed up to this point
 DEFAULT_ANALYSIS_FPS = 10.0
+MAX_FRAME_LONG_SIDE = 1280
 
 
 def analyze_video(video_path: Path, exercise_id: str, out_dir: Path, *, model: str = "full",
                   target_fps: float = DEFAULT_ANALYSIS_FPS, max_seconds: float = MAX_SECONDS,
                   thresholds: Thresholds = Thresholds(),
                   plaus: PlausibilityConfig = PlausibilityConfig(),
-                  preprocess: PreprocessConfig = PreprocessConfig(),
+                  preprocess: Optional[PreprocessConfig] = None,
                   annotate: bool = True) -> dict:
     exercise_name = exercise_id.strip()
     if not 1 <= len(exercise_name) <= MAX_EXERCISE_NAME:
@@ -30,6 +31,11 @@ def analyze_video(video_path: Path, exercise_id: str, out_dir: Path, *, model: s
     canonical_id = "_".join(exercise_name.casefold().split())
     exercise = EXERCISES.get(canonical_id)
     info = video_info(video_path)
+    width, height = info["width"], info["height"]
+    longest_side = max(width, height)
+    if preprocess is None:
+        preprocess = PreprocessConfig(
+            target_long_side=MAX_FRAME_LONG_SIDE if longest_side > MAX_FRAME_LONG_SIDE else None)
     stride = max(1, round(info["fps"] / target_fps))
     plan = request_plan(exercise_name)
 
@@ -68,8 +74,11 @@ def analyze_video(video_path: Path, exercise_id: str, out_dir: Path, *, model: s
     }
     if annotate:
         out_dir.mkdir(parents=True, exist_ok=True)
+        scale = min(1.0, MAX_FRAME_LONG_SIDE / longest_side)
+        # H.264 with yuv420p needs even dimensions.
+        size = tuple(max(2, round(side * scale / 2) * 2) for side in (width, height))
         render(video_path, frames, result, out_dir / "annotated.mp4", info["fps"] / stride, stride, max_seconds,
-               exercise.name if exercise else exercise_name, can_count=can_count)
+               exercise.name if exercise else exercise_name, size=size, can_count=can_count)
     return out
 
 
@@ -87,10 +96,9 @@ def summarize(r: ExerciseResult) -> dict:
 
 
 def render(video_path: Path, frames: list[FrameResult], result: ExerciseResult, out_path: Path,
-           fps: float, stride: int, max_seconds: Optional[float], title: str, *, can_count: bool = True) -> Path:
-    first = next(iter_frames(video_path, 1, max_seconds))[2]
-    h, w = first.shape[:2]
-    writer = VideoWriter(out_path, fps, (w, h))
+           fps: float, stride: int, max_seconds: Optional[float], title: str, *,
+           size: tuple[int, int], can_count: bool = True) -> Path:
+    writer = VideoWriter(out_path, fps, size)
     for i, (f, (idx, ts, img)) in enumerate(zip(frames, iter_frames(video_path, stride, max_seconds))):
         done = [rep for rep in result.reps if rep.end_ms <= ts]
         current = next((rep for rep in result.reps if rep.start_ms <= ts < rep.end_ms), None)
@@ -102,5 +110,5 @@ def render(video_path: Path, frames: list[FrameResult], result: ExerciseResult, 
             hud.append(f"{label}: {', '.join(notices)}" if notices else label)
         overlay = result.overlay[i] if i < len(result.overlay) else {}
         writer.write(draw_pose(img, f, {k: v[0] for k, v in overlay.items()},
-                               {k: v[1] for k, v in overlay.items()}, hud))
+                               {k: v[1] for k, v in overlay.items()}, hud, size=size))
     return writer.close()

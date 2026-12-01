@@ -11,6 +11,7 @@ import re
 import shutil
 import uuid
 from pathlib import Path
+from threading import Lock
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -29,6 +30,7 @@ load_dotenv(ROOT / ".env")  # OPENAI_API_KEY etc.; .env is gitignored
 JOBS_DIR = Path(__file__).resolve().parents[1] / "data" / "jobs"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
+ANALYSIS_LOCK = Lock()
 
 app = FastAPI(title="Form Analyzer API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -69,11 +71,18 @@ def analyze(exercise: str = Form(...), video: UploadFile = File(...)) -> dict:
                 raise HTTPException(413, "Video is too large (max 200 MB). Try a shorter clip.")
             f.write(chunk)
 
+    if not ANALYSIS_LOCK.acquire(blocking=False):
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(503, "Another video is being analyzed. Try again shortly.")
     try:
         result = analyze_video(src, exercise, job_dir)
-    except VideoError as e:
+    except Exception as e:
         shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(400, str(e))
+        if isinstance(e, VideoError):
+            raise HTTPException(400, str(e)) from e
+        raise
+    finally:
+        ANALYSIS_LOCK.release()
 
     result["feedback"] = generate_feedback(result)
     result["job_id"] = job_id

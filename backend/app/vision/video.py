@@ -18,10 +18,17 @@ class VideoError(ValueError):
     pass
 
 
-def video_info(path: Path) -> dict:
-    cap = cv2.VideoCapture(str(path))
+def open_video(path: Path) -> cv2.VideoCapture:
+    # A single decoder thread keeps the number of full-size frames buffered small.
+    cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])
     if not cap.isOpened():
+        cap.release()
         raise VideoError("Could not open the video file. Is it an MP4/MOV video?")
+    return cap
+
+
+def video_info(path: Path) -> dict:
+    cap = open_video(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     ok, frame = cap.read()  # read one frame: dimensions after auto-rotation
@@ -40,20 +47,18 @@ def iter_frames(path: Path, stride: int = 1, max_seconds: Optional[float] = None
     Timestamps come from frame index / FPS so they're strictly increasing (required
     by MediaPipe VIDEO mode); for variable-frame-rate phone video this is an approximation.
     """
-    cap = cv2.VideoCapture(str(path))
-    if not cap.isOpened():
-        raise VideoError("Could not open the video file.")
+    cap = open_video(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     idx = 0
     try:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
+        while cap.grab():
             ts = int(round(idx * 1000.0 / fps))
             if max_seconds is not None and ts > max_seconds * 1000:
                 break
             if idx % stride == 0:
+                ok, frame = cap.retrieve()
+                if not ok:
+                    break
                 yield idx, ts, frame
             idx += 1
     finally:
@@ -61,14 +66,18 @@ def iter_frames(path: Path, stride: int = 1, max_seconds: Optional[float] = None
 
 
 def draw_pose(img: np.ndarray, f: FrameResult, highlight: dict[str, Optional[float]],
-              joint_positions: dict[str, Optional[tuple[float, float]]], hud: list[str]) -> np.ndarray:
+              joint_positions: dict[str, Optional[tuple[float, float]]], hud: list[str],
+              *, size: tuple[int, int]) -> np.ndarray:
     """Skeleton (green = trusted, grey = below threshold), joint angle labels, and HUD text."""
-    out = img.copy()
+    source_h, source_w = img.shape[:2]
+    out = (img.copy() if size == (source_w, source_h)
+           else cv2.resize(img, size, interpolation=cv2.INTER_AREA))
     h, w = out.shape[:2]
+    sx, sy = w / source_w, h / source_h
     scale = max(0.6, min(w, h) / 720)
     thick = max(1, int(round(2 * scale)))
     if f.pose_detected:
-        pts = [(int(round(l.x_px)), int(round(l.y_px))) for l in f.landmarks]
+        pts = [(round(l.x_px * sx), round(l.y_px * sy)) for l in f.landmarks]
         for a, b in POSE_CONNECTIONS:
             if a < 11 or b < 11:
                 continue  # skip face mesh lines; they add clutter for lifting
@@ -80,7 +89,7 @@ def draw_pose(img: np.ndarray, f: FrameResult, highlight: dict[str, Optional[flo
         pos = joint_positions.get(name)
         if angle is None or pos is None:
             continue
-        p = (int(pos[0]) + 10, int(pos[1]) - 10)
+        p = (round(pos[0] * sx) + 10, round(pos[1] * sy) - 10)
         _text(out, f"{angle:.0f}", p, 0.8 * scale, thick)
     for i, line in enumerate(hud):
         _text(out, line, (12, int(30 * scale) + i * int(30 * scale)), 0.7 * scale, thick)
@@ -98,7 +107,6 @@ class VideoWriter:
     def __init__(self, path: Path, fps: float, size: tuple[int, int]):
         self.path = path
         self.raw = path.with_suffix(".raw.mp4")
-        self.size = size
         self._w = cv2.VideoWriter(str(self.raw), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
 
     def write(self, frame: np.ndarray) -> None:
@@ -110,11 +118,9 @@ class VideoWriter:
             import imageio_ffmpeg
 
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-            w, h = self.size
-            # Cap the long side at 1280 px to keep files small for phones.
-            scale = "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))',setsar=1"
-            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(self.raw), "-vf", scale,
-                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-threads", "1", "-i", str(self.raw),
+                            "-filter_threads", "1", "-vf", "setsar=1", "-c:v", "libx264",
+                            "-threads", "1", "-pix_fmt", "yuv420p", "-preset", "veryfast",
                             "-crf", "26", "-movflags", "+faststart", str(self.path)], check=True)
             self.raw.unlink(missing_ok=True)
         except Exception:
