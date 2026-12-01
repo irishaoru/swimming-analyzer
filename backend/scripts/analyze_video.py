@@ -12,14 +12,14 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.analysis import analyze_video  # noqa: E402
+from app.analysis import DEFAULT_ANALYSIS_FPS, analyze_video  # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("exercise", help="exercise name, e.g. 'Romanian deadlift'")
 p.add_argument("video")
 p.add_argument("--out", default="out/analysis")
 p.add_argument("--model", choices=["lite", "full", "heavy"], default="full")
-p.add_argument("--fps", type=float, default=15, help="frames per second to analyze")
+p.add_argument("--fps", type=float, default=DEFAULT_ANALYSIS_FPS, help="target frames per second to analyze")
 p.add_argument("--feedback", action="store_true", help="also call OpenAI (needs OPENAI_API_KEY in .env)")
 a = p.parse_args()
 

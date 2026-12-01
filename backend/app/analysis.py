@@ -15,10 +15,11 @@ from .vision.preprocess import PreprocessConfig, prepare_frame
 from .vision.video import VideoError, VideoWriter, draw_pose, iter_frames, video_info
 
 MAX_SECONDS = 60  # longer uploads are analyzed up to this point
+DEFAULT_ANALYSIS_FPS = 10.0
 
 
 def analyze_video(video_path: Path, exercise_id: str, out_dir: Path, *, model: str = "full",
-                  target_fps: float = 15.0, max_seconds: float = MAX_SECONDS,
+                  target_fps: float = DEFAULT_ANALYSIS_FPS, max_seconds: float = MAX_SECONDS,
                   thresholds: Thresholds = Thresholds(),
                   plaus: PlausibilityConfig = PlausibilityConfig(),
                   preprocess: PreprocessConfig = PreprocessConfig(),

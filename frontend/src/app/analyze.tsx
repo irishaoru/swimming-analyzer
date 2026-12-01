@@ -1,3 +1,5 @@
+import { fetch as expoFetch } from 'expo/fetch';
+import { File as ExpoFile } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useRef, useState } from 'react';
@@ -129,23 +131,32 @@ export default function AnalyzeScreen() {
       return;
     }
 
-    const data = new FormData();
-    data.append('exercise', exercise.trim());
-    const name = video.fileName ?? video.file?.name ?? 'lift.mp4';
-    if (Platform.OS === 'web' && video.file) {
-      data.append('video', video.file, name);
-    } else {
-      // React Native supports URI-backed form parts as well as the browser Blob API.
-      const part = { uri: video.uri, name, type: video.mimeType || 'application/octet-stream' };
-      data.append('video', part as unknown as Blob);
-    }
-
     analyzing.current = true;
     Keyboard.dismiss();
     setBusy(true);
     setResult(undefined);
     try {
-      const response = await fetch(new URL('/api/analyze', base).href, { method: 'POST', body: data });
+      const data = new FormData();
+      data.append('exercise', exercise.trim());
+      try {
+        const file = Platform.OS === 'web' ? video.file : new ExpoFile(video.uri);
+        if (!file || (file instanceof ExpoFile && !file.exists)) {
+          setError('This video is no longer available. Choose it again from your library.');
+          return;
+        }
+        data.append('video', file, video.fileName || file.name || 'lift.mp4');
+      } catch {
+        setError('Couldn’t read the selected video. Choose it again from your library.');
+        return;
+      }
+
+      const upload = Platform.OS === 'web' ? fetch : expoFetch;
+      const response = await upload(`${base.origin}/api/analyze`, { method: 'POST', body: data })
+        .catch(() => null);
+      if (!response) {
+        setError('The upload didn’t receive a response. Check your connection or try a shorter clip.');
+        return;
+      }
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         setError(typeof body?.detail === 'string'
@@ -153,10 +164,12 @@ export default function AnalyzeScreen() {
         return;
       }
       const analysis: Analysis = await response.json();
-      if (!analysis.annotated_video_url || !analysis.summary) throw new Error('Invalid response');
-      setResult({ analysis, videoUrl: new URL(analysis.annotated_video_url, base).href });
+      if (!analysis.annotated_video_url?.startsWith('/api/jobs/') || !analysis.summary) {
+        throw new Error('Invalid response');
+      }
+      setResult({ analysis, videoUrl: `${base.origin}${analysis.annotated_video_url}` });
     } catch {
-      setError('Couldn’t complete the analysis. Check the backend URL and connection, then try again.');
+      setError('The server replied, but the analysis result couldn’t be opened. Try again.');
     } finally {
       analyzing.current = false;
       setBusy(false);
