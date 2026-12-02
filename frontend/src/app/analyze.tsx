@@ -2,6 +2,7 @@ import { File as ExpoFile, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as ImagePicker from 'expo-image-picker';
+import { SymbolView } from 'expo-symbols';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useRef, useState } from 'react';
 import {
@@ -13,7 +14,7 @@ import {
   describeAnalysisError, uploadForAnalysis, waitForAnalysisServer,
 } from '@/api/analysis-connection';
 
-type Issue = { title: string; explanation: string; cue?: string; timestamps_ms?: number[] };
+type Issue = { title: string; explanation: string; cue?: string; drill?: string; timestamps_ms?: number[] };
 type Analysis = {
   annotated_video_url: string;
   summary: { rep_count: number | null };
@@ -23,7 +24,7 @@ type Analysis = {
     metrics: Record<string, number | string | null>;
     flags: { message: string }[];
   }[];
-  feedback?: { summary: string; strengths?: string[]; issues: Issue[] };
+  feedback?: { summary: string; strengths?: string[]; issues: Issue[]; next_focus?: string };
 };
 
 const apiDefault = process.env.EXPO_PUBLIC_API_URL ?? '';
@@ -42,6 +43,10 @@ function metricText(name: string, value: number | string | null) {
 
 function Results({ analysis, videoUrl }: { analysis: Analysis; videoUrl: string }) {
   const player = useVideoPlayer(videoUrl);
+  const [showOverview, setShowOverview] = useState(false);
+  const [expandedIssue, setExpandedIssue] = useState<number>();
+  const feedback = analysis.feedback;
+  const nextFocus = feedback?.next_focus?.trim();
 
   async function saveFeedback() {
     if (!analysis.feedback) return;
@@ -60,40 +65,95 @@ function Results({ analysis, videoUrl }: { analysis: Analysis; videoUrl: string 
           ? 'Count unavailable' : `${analysis.summary.rep_count} reps`}</Text>
       </View>
       <VideoView player={player} style={styles.player} nativeControls contentFit="contain" />
-      {analysis.feedback && (
-<Pressable
-    accessibilityRole="button"
-    style={styles.button}
-    onPress={saveFeedback}
-  >
-    <Text style={styles.buttonText}>Save feedback</Text>
-  </Pressable>
-)}
       {analysis.summary.rep_count == null && analysis.notes.map((note) => (
         <Text key={note} style={styles.body}>{note}</Text>
       ))}
-      {analysis.feedback && (
-        <View style={styles.card}>
-          <Text style={styles.heading}>Coaching</Text>
-          <Text style={styles.body}>{analysis.feedback.summary}</Text>
-          {analysis.feedback.issues.map((issue, index) => (
-            <View key={index} style={styles.issue}>
-              <Text style={styles.label}>{issue.title}</Text>
-              <Text style={styles.body}>{issue.explanation}</Text>
-              {!!issue.cue && <Text style={styles.body}>{issue.cue}</Text>}
-              {!!issue.timestamps_ms?.length && (
-                <View style={styles.chips}>
-                  {issue.timestamps_ms.map((time, timeIndex) => (
-                    <Pressable key={timeIndex} accessibilityRole="button"
-                      accessibilityLabel={`Seek to ${(time / 1000).toFixed(1)} seconds`}
-                      style={styles.chip} onPress={() => { player.currentTime = time / 1000; }}>
-                      <Text style={styles.accent}>{(time / 1000).toFixed(1)} s</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              )}
+      {feedback && (
+        <View style={styles.coaching}>
+          <View style={styles.resultHeader}>
+            <Text accessibilityRole="header" style={styles.heading}>Coaching</Text>
+            <Pressable accessibilityRole="button" onPress={saveFeedback} style={styles.action}>
+              <SymbolView name={{ ios: 'square.and.arrow.down', android: 'download', web: 'download' }}
+                size={16} tintColor="#ddf78a" />
+              <Text style={styles.accent}>Save feedback</Text>
+            </Pressable>
+          </View>
+
+          <View style={[styles.card, styles.focusCard]}>
+            <View style={styles.inline}>
+              <SymbolView name={{ ios: 'scope', android: 'my_location', web: 'my_location' }}
+                size={19} tintColor="#ddf78a" />
+              <Text accessibilityRole="header" style={styles.accent}>
+                {nextFocus ? 'Focus for your next set' : 'Set overview'}
+              </Text>
             </View>
-          ))}
+            <Text style={styles.focusText}>{nextFocus || feedback.summary}</Text>
+            {!!nextFocus && !!feedback.summary && (
+              <>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: showOverview }}
+                  onPress={() => setShowOverview(!showOverview)} style={styles.action}>
+                  <Text style={styles.accent}>{showOverview ? 'Hide set overview' : 'Read set overview'}</Text>
+                </Pressable>
+                {showOverview && <Text style={styles.body}>{feedback.summary}</Text>}
+              </>
+            )}
+          </View>
+
+          {!!feedback.strengths?.length && (
+            <View style={styles.card}>
+              <Text accessibilityRole="header" style={styles.heading}>What went well</Text>
+              {feedback.strengths.map((strength, index) => (
+                <View key={index} style={styles.inline}>
+                  <SymbolView name={{ ios: 'checkmark.circle', android: 'check_circle', web: 'check_circle' }}
+                    size={17} tintColor="#ddf78a" />
+                  <Text style={[styles.body, styles.flex]}>{strength}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+
+          {!!feedback.issues.length && <Text accessibilityRole="header" style={styles.heading}>What to review</Text>}
+          {feedback.issues.map((issue, index) => {
+            const expanded = expandedIssue === index;
+            return (
+              <View key={index} style={styles.card}>
+                <Text accessibilityRole="header" style={styles.label}>{issue.title}</Text>
+                <Text style={styles.body}>{issue.cue || issue.explanation}</Text>
+                {!!issue.timestamps_ms?.length && (
+                  <View style={styles.chips}>
+                    {issue.timestamps_ms.map((time, timeIndex) => (
+                      <Pressable key={timeIndex} accessibilityRole="button"
+                        accessibilityLabel={`Seek to ${(time / 1000).toFixed(1)} seconds`}
+                        style={[styles.chip, styles.inline]} onPress={() => { player.currentTime = time / 1000; }}>
+                        <SymbolView name={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
+                          size={14} tintColor="#ddf78a" />
+                        <Text style={styles.accent}>{(time / 1000).toFixed(1)} s</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+                {!!(issue.cue && issue.explanation || issue.drill) && (
+                  <>
+                    <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
+                      onPress={() => setExpandedIssue(expanded ? undefined : index)} style={styles.action}>
+                      <Text style={styles.accent}>{expanded ? 'Hide details' : 'See details'}</Text>
+                    </Pressable>
+                    {expanded && (
+                      <View style={styles.issueDetails}>
+                        {!!issue.cue && !!issue.explanation && <Text style={styles.body}>{issue.explanation}</Text>}
+                        {!!issue.drill && (
+                          <>
+                            <Text style={styles.label}>Practice drill</Text>
+                            <Text style={styles.body}>{issue.drill}</Text>
+                          </>
+                        )}
+                      </View>
+                    )}
+                  </>
+                )}
+              </View>
+            );
+          })}
         </View>
       )}
       {analysis.reps.map((rep) => (
@@ -286,9 +346,15 @@ const styles = StyleSheet.create({
   resultHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   heading: { color: '#f4f6ef', fontSize: 20, fontWeight: '700', letterSpacing: -0.4 },
   player: { width: '100%', aspectRatio: 1, borderRadius: 14, backgroundColor: '#080a09' },
-  issue: { borderTopWidth: 1, borderTopColor: '#343e36', paddingTop: 12, gap: 5 },
+  coaching: { gap: 12 },
+  focusCard: { backgroundColor: '#242e1d', borderColor: '#53643e' },
+  focusText: { color: '#f4f6ef', fontSize: 16, lineHeight: 23, fontWeight: '600' },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  flex: { flex: 1 },
+  action: { minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6 },
+  issueDetails: { borderTopWidth: 1, borderTopColor: '#343e36', paddingTop: 10, gap: 6 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  chip: { backgroundColor: '#343e36', borderRadius: 8, paddingVertical: 8, paddingHorizontal: 12 },
+  chip: { backgroundColor: '#343e36', borderRadius: 8, minHeight: 44, paddingHorizontal: 12 },
   metric: { flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
   metricName: { flex: 1, color: '#b9c2b9', textTransform: 'capitalize' },
   metricValue: { color: '#f4f6ef', fontVariant: ['tabular-nums'] },

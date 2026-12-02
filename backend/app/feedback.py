@@ -31,6 +31,9 @@ Rules:
 - If tracking quality is low or no reps were detected, say so plainly and suggest how to
   re-film (camera angle, distance, full body in frame) instead of guessing about form.
 - Give one short, actionable cue and one corrective drill per issue.
+- Write a brief summary of the set. List up to three short strengths and prioritize at most
+  two distinct issues. Make next_focus one concrete action for the next set. Use an empty
+  string for next_focus if the measurements do not support a useful action.
 - Be encouraging and concise. This is not medical advice; if something suggests pain or
   injury risk, recommend consulting a qualified coach or physiotherapist."""
 
