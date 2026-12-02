@@ -231,6 +231,6 @@ The existing backend suite had 57 passing tests, and GitHub Actions was verified
 
 ## My contributions
 
-Recorded in the conversations: I chose the pivot to gym exercises after testing swimming footage, compared the squat counts against the clip, identified the suspicious post-dropout angle, supplied UI references, deployed the backend to Render, and tested the video flow in Expo Go.
+I chose the pivot to gym exercises after testing swimming footage, compared the squat counts against the clip, identified the suspicious post-dropout angle, supplied UI references, deployed the backend to Render, and tested the video flow in Expo Go.
 
-**Before submitting:** Add the exact files or functions you wrote or substantially modified yourself and describe what you changed. Verify the tool and model names against your original sessions, and add any important prompts from sessions that are missing here.
+I modified frontend/src/app/analyze.tsx with some guidance from Codex. I added the selected video’s length and a warning for clips longer than 60 seconds. I also updated metricText() so squat depth displays as a percentage instead of a decimal. For Save feedback, I added the function and connected it to a button. It writes the coaching summary to a .txt file and opens the iPhone share menu so the user can save it in Files.

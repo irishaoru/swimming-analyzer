@@ -1,5 +1,6 @@
+import { File as ExpoFile, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { fetch as expoFetch } from 'expo/fetch';
-import { File as ExpoFile } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useRef, useState } from 'react';
@@ -8,6 +9,9 @@ import {
 } from 'react-native';
 import Animated, { FadeInDown, ReduceMotion } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  describeAnalysisError, uploadForAnalysis, waitForAnalysisServer,
+} from '@/api/analysis-connection';
 
 type Issue = { title: string; explanation: string; cue?: string; timestamps_ms?: number[] };
 type Analysis = {
@@ -39,6 +43,15 @@ function metricText(name: string, value: number | string | null) {
 function Results({ analysis, videoUrl }: { analysis: Analysis; videoUrl: string }) {
   const player = useVideoPlayer(videoUrl);
 
+  async function saveFeedback() {
+    if (!analysis.feedback) return;
+
+    const file = new ExpoFile(Paths.cache, 'formreplay-feedback.txt');
+    file.create({ overwrite: true });
+    await file.write(analysis.feedback.summary);
+    await Sharing.shareAsync(file.uri);
+  }
+
   return (
     <Animated.View style={styles.results} entering={resultsEntrance}>
       <View style={styles.resultHeader}>
@@ -47,6 +60,15 @@ function Results({ analysis, videoUrl }: { analysis: Analysis; videoUrl: string 
           ? 'Count unavailable' : `${analysis.summary.rep_count} reps`}</Text>
       </View>
       <VideoView player={player} style={styles.player} nativeControls contentFit="contain" />
+      {analysis.feedback && (
+<Pressable
+    accessibilityRole="button"
+    style={styles.button}
+    onPress={saveFeedback}
+  >
+    <Text style={styles.buttonText}>Save feedback</Text>
+  </Pressable>
+)}
       {analysis.summary.rep_count == null && analysis.notes.map((note) => (
         <Text key={note} style={styles.body}>{note}</Text>
       ))}
@@ -94,7 +116,8 @@ export default function AnalyzeScreen() {
   const [exercise, setExercise] = useState('');
   const [apiUrl, setApiUrl] = useState(apiDefault);
   const [video, setVideo] = useState<ImagePicker.ImagePickerAsset>();
-  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const busy = progress !== '';
   const [error, setError] = useState('');
   const [result, setResult] = useState<{ analysis: Analysis; videoUrl: string }>();
   const analyzing = useRef(false);
@@ -126,7 +149,7 @@ export default function AnalyzeScreen() {
     let base: URL;
     try {
       base = new URL(apiUrl.trim());
-      if (!['https:', 'http:'].includes(base.protocol)) throw new Error();
+      if (!['https:', 'http:'].includes(base.protocol) || !base.hostname) throw new Error();
     } catch {
       setError('Enter a backend URL beginning with https:// or http://.');
       return;
@@ -134,7 +157,7 @@ export default function AnalyzeScreen() {
 
     analyzing.current = true;
     Keyboard.dismiss();
-    setBusy(true);
+    setProgress('Checking analysis server…');
     setResult(undefined);
     try {
       const data = new FormData();
@@ -152,16 +175,24 @@ export default function AnalyzeScreen() {
       }
 
       const upload = Platform.OS === 'web' ? fetch : expoFetch;
-      const response = await upload(`${base.origin}/api/analyze`, { method: 'POST', body: data })
-        .catch(() => null);
-      if (!response) {
-        setError('The upload didn’t receive a response. Check your connection or try a shorter clip.');
+      const readinessError = await waitForAnalysisServer(
+        upload, base.origin, () => setProgress('Waiting for the analysis server…'),
+      );
+      if (readinessError) {
+        setError(readinessError);
         return;
       }
+
+      setProgress('Uploading and analyzing video…');
+      const result = await uploadForAnalysis(upload, base.origin, data);
+      if ('error' in result) {
+        setError(result.error);
+        return;
+      }
+      const { response } = result;
       if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        setError(typeof body?.detail === 'string'
-          ? body.detail : `Analysis failed (HTTP ${response.status}). Try a shorter clip or retry.`);
+        if ([502, 503, 504].includes(response.status)) setProgress('Checking server after interruption…');
+        setError(await describeAnalysisError(upload, base.origin, response));
         return;
       }
       const analysis: Analysis = await response.json();
@@ -173,7 +204,7 @@ export default function AnalyzeScreen() {
       setError('The server replied, but the analysis result couldn’t be opened. Try again.');
     } finally {
       analyzing.current = false;
-      setBusy(false);
+      setProgress('');
     }
   }
 
@@ -220,7 +251,7 @@ export default function AnalyzeScreen() {
             <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canAnalyze, busy }}
               disabled={!canAnalyze} onPress={analyze} style={[styles.button, !canAnalyze && styles.disabled]}>
               {busy && <ActivityIndicator color="#121614" />}
-              <Text style={styles.buttonText}>{busy ? 'Analyzing video…' : 'Analyze video'}</Text>
+              <Text style={styles.buttonText} accessibilityLiveRegion="polite">{progress || 'Analyze video'}</Text>
             </Pressable>
             {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
           </View>

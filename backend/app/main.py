@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Lock
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
@@ -37,8 +37,9 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 
 
 @app.get("/api/health")
-def health() -> dict:
-    return {"status": "ok"}
+async def health(response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return {"status": "ok", "analysis_busy": ANALYSIS_LOCK.locked()}
 
 
 @app.get("/api/exercises")

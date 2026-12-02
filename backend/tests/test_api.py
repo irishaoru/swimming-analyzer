@@ -5,6 +5,17 @@ import app.main as main
 client = TestClient(main.app)
 
 
+def test_health_reports_analysis_availability():
+    ready = client.get("/api/health")
+    assert ready.json() == {"status": "ok", "analysis_busy": False}
+    assert ready.headers["cache-control"] == "no-store"
+
+    with main.ANALYSIS_LOCK:
+        busy = client.get("/api/health")
+    assert busy.status_code == 200
+    assert busy.json() == {"status": "ok", "analysis_busy": True}
+
+
 def test_exercises_listed():
     ids = {e["id"] for e in client.get("/api/exercises").json()}
     assert ids == {"squat", "lunge", "shoulder_press"}
