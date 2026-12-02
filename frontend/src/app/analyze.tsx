@@ -30,6 +30,7 @@ const resultsEntrance = FadeInDown.duration(350).withInitialValues({ translateY:
 function metricText(name: string, value: number | string | null) {
   if (value == null) return 'Unavailable';
   if (typeof value !== 'number') return value;
+  if (name === 'depth_ratio') return `${Math.round(value * 100)}%`;
   if (name.endsWith('_deg')) return `${value}°`;
   if (name.endsWith('_ms')) return `${(value / 1000).toFixed(2)} s`;
   return String(value);
@@ -195,6 +196,16 @@ export default function AnalyzeScreen() {
               <Text style={styles.body} numberOfLines={1}>{video
                 ? video.fileName ?? video.file?.name ?? 'Video selected'
                 : 'Select a short MP4 or MOV from your library.'}</Text>
+                {video?.duration != null && (
+                <Text style={styles.body}>
+                  {Math.round(video.duration / 1000)} seconds
+                </Text>
+              )}
+              {video?.duration != null && video.duration > 60000 && (
+                <Text style={styles.body}>
+                  Only the first 60 seconds will be analyzed.
+                </Text>
+              )}
             </Pressable>
 
             {!apiDefault && (
